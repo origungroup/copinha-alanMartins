@@ -21,6 +21,15 @@ export function zodFieldErrors(error: z.ZodError): Record<string, string> {
   return result;
 }
 
+export const SESSION_EXPIRED_MESSAGE = "Sua sessão expirou. Identifique-se novamente.";
+
+/** Mensagens por campo para os problemas de validação de dados do atleta. */
+export function athleteDataProblemErrors(reason: "INVALID_BELT" | "INVALID_GUARDIAN"): Record<string, string> {
+  return reason === "INVALID_BELT"
+    ? { beltId: "Faixa incompatível com a idade do atleta." }
+    : { guardianCpf: "O CPF do responsável deve ser diferente do CPF do atleta." };
+}
+
 export function formatRetryAfter(seconds: number): string {
   const minutes = Math.ceil(seconds / 60);
   return minutes <= 1 ? "1 minuto" : `${minutes} minutos`;

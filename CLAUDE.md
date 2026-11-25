@@ -203,6 +203,18 @@ _(Registre aqui as decisões de arquitetura e mudanças de requisito ao longo do
 23. **Serviços com dependências injetadas** (`AthleteServiceDeps`, `RateLimitStore`): regras testadas com fakes, implementação Prisma em `server/repositories`. Serviços puros (sem `server-only`) podem ser importados no cliente para filtros de UX.
 24. **Next 16 + Cache Components mantém rotas visitadas montadas e ocultas** (React `<Activity>`). Nos testes E2E use `getByRole` (ignora elementos ocultos), não `getByLabel`.
 
+### Fase 4 — Inscrição
+
+25. **Todos os dados do atleta são editáveis** (requisito do cliente), em "Meus dados" e no formulário de inscrição — **exceto o CPF** (chave de identificação; alteração só pelo admin). Substitui a restrição original "só nome, faixa e peso" da seção 5.2. Toda alteração gera auditoria (`athlete.profile_update` / `athlete.profile_update_on_registration`) com antes/depois (CPF do responsável mascarado). Mudança nos dados do responsável gera novo `ConsentRecord`.
+26. **Peso na inscrição atualiza o cadastro** (`currentWeightClassId`), junto com os demais dados alterados, na mesma transação da inscrição. Em "Meus dados", se sexo/nascimento mudarem e o peso atual deixar de ser compatível, ele é limpo.
+27. **Sem número de registro por atleta** (decisão do cliente): o identificador exibido na checagem e na chave é o **número de inscrição** (`Registration.registrationNumber`), sequencial por evento — único por atleta no evento, já que cada atleta tem uma única inscrição por evento.
+28. **Regra 3 completa**: inscrição permitida com `PUBLISHED` + `registrationsEnabled` + `registrationOpensAt ≤ agora ≤ registrationClosesAt`. `closeExpiredEvents()` marca `REGISTRATION_CLOSED` na leitura (listagem e página do evento).
+29. **Transação da inscrição**: `UPDATE Event SET registrationSequence += 1` bloqueia a linha do evento (serializa inscrições simultâneas → sem número repetido nem buraco, pois rollback desfaz o incremento); revalida prazo; cria `Division` (upsert), `Registration` (snapshot, `PENDING_PAYMENT`), `Payment` (`PENDING`, valor = inscrição + absoluto) e atualiza o cadastro. Vencimento do pagamento: 72h, limitado ao fim do prazo.
+30. **Categoria de idade não é editável pelo atleta** (calculada pelo ano de nascimento; ajuste é do admin). Atleta sem categoria/peso compatível é orientado a falar com a organização.
+31. **CPF sem cadastro na inscrição** → link "Cadastre-se" leva a `/cadastro?next=/inscricao/<slug>`; após o cadastro volta automaticamente ao evento (só aceita `next` iniciando com `/inscricao/`).
+32. **Confirmação**: `/inscricao/<slug>/confirmacao` mostra nº, valor e status Pendente. Na Fase 6 passa a levar ao QR Code Pix.
+33. **Ids de formulário via `useFieldIds()`** (`useId`): com rotas mantidas ocultas pelo `<Activity>`, ids fixos se repetiam e quebravam os `<label for>`. Componentes que leem `usePathname()` ficam atrás de `<Suspense>`; páginas que usam `new Date()` chamam `await connection()` antes.
+
 ### Riscos conhecidos
 
 - **CPF + data de nascimento como "senha"**: ambos são dados fáceis de obter (documentos, redes sociais). Mitigações atuais: mensagem genérica, rate limit por CPF e IP, sessão curta, exposição mínima (CPF mascarado em "Meus dados", edição restrita a nome/faixa/peso). **Evolução planejada**: verificação por código enviado ao e-mail/WhatsApp cadastrado antes de liberar dados ou pagamento — o `IdentificationForm` + `identifyAthleteAction` são o único ponto a alterar.
@@ -211,8 +223,8 @@ _(Registre aqui as decisões de arquitetura e mudanças de requisito ao longo do
 
 - [x] **Fase 1 — Fundação**
 - [x] **Fase 2 — Atletas**
-- [ ] Fase 3 — Admin de eventos e categorias
-- [ ] Fase 4 — Inscrição
+- [ ] Fase 3 — Admin de eventos e categorias *(adiada: a ordem combinada foi 2 → 4 → 3; até lá, evento/categorias vêm do seed)*
+- [x] **Fase 4 — Inscrição**
 - [ ] Fase 5 — Checagem
 - [ ] Fase 6 — Pagamento
 - [ ] Fase 7 — Endurecimento

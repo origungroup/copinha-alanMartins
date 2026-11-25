@@ -24,53 +24,92 @@ const requiredText = (message: string, max = 120) =>
   z.string().trim().min(1, message).max(max, "Texto muito longo.");
 
 // -----------------------------------------------------------------------------
+// Campos do atleta compartilhados por cadastro, "Meus dados" e inscrição.
+// O CPF fica de fora: só é informado no cadastro e nunca é alterado pelo atleta.
+// -----------------------------------------------------------------------------
+
+const athleteDataShape = {
+  fullName: fullNameSchema,
+  email: z.string().trim().toLowerCase().pipe(z.email("Informe um e-mail válido.")),
+  phone: phoneSchema,
+  city: requiredText("Informe a cidade.", 80),
+  state: stateSchema,
+  birthDate: birthDateSchema,
+  sex: sexSchema,
+  team: requiredText("Informe a academia/equipe.", 80),
+  beltId: z.string().min(1, "Selecione a faixa."),
+  guardianName: z.string().trim().max(120, "Nome muito longo."),
+  guardianCpf: z.string().trim(),
+};
+
+interface GuardianFields {
+  birthDate: Date;
+  guardianName: string;
+  guardianCpf: string;
+  cpf?: string;
+}
+
+/** Menor de idade exige responsável legal (nome completo + CPF válido, diferente do atleta). */
+function refineGuardian(data: GuardianFields, ctx: z.RefinementCtx): void {
+  if (!isMinor(data.birthDate, new Date())) return;
+
+  if (data.guardianName.split(/\s+/).filter(Boolean).length < 2) {
+    ctx.addIssue({ code: "custom", path: ["guardianName"], message: "Informe o nome completo do responsável legal." });
+  }
+  if (!isValidCpf(data.guardianCpf)) {
+    ctx.addIssue({ code: "custom", path: ["guardianCpf"], message: "CPF do responsável inválido." });
+  } else if (data.cpf && normalizeCpf(data.guardianCpf) === data.cpf) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["guardianCpf"],
+      message: "O CPF do responsável deve ser diferente do CPF do atleta.",
+    });
+  }
+}
+
+/** Responsável só é mantido para menores; CPF normalizado. */
+function normalizeGuardian<T extends GuardianFields>(
+  data: T,
+): Omit<T, "guardianName" | "guardianCpf"> & { guardianName: string | null; guardianCpf: string | null } {
+  const { guardianName, guardianCpf, ...rest } = data;
+  const minor = isMinor(data.birthDate, new Date());
+  return {
+    ...rest,
+    guardianName: minor ? guardianName : null,
+    guardianCpf: minor ? normalizeCpf(guardianCpf) : null,
+  };
+}
+
+/** Dados do atleta após validação (formato persistido). */
+export interface AthleteData {
+  fullName: string;
+  email: string;
+  phone: string;
+  city: string;
+  state: string;
+  birthDate: Date;
+  sex: "MASCULINO" | "FEMININO";
+  team: string;
+  beltId: string;
+  guardianName: string | null;
+  guardianCpf: string | null;
+}
+
+/** Valores dos campos compartilhados no formulário (antes da validação). */
+export type AthleteDataFormValues = z.input<z.ZodObject<typeof athleteDataShape>>;
+
+// -----------------------------------------------------------------------------
 // Cadastro (5.1)
 // -----------------------------------------------------------------------------
 
 export const athleteRegistrationSchema = z
   .object({
     cpf: cpfSchema,
-    fullName: fullNameSchema,
-    email: z.string().trim().toLowerCase().pipe(z.email("Informe um e-mail válido.")),
-    phone: phoneSchema,
-    city: requiredText("Informe a cidade.", 80),
-    state: stateSchema,
-    birthDate: birthDateSchema,
-    sex: sexSchema,
-    team: requiredText("Informe a academia/equipe.", 80),
-    beltId: z.string().min(1, "Selecione a faixa."),
+    ...athleteDataShape,
     acceptTerms: z.boolean().refine((value) => value, "É necessário aceitar os termos para continuar."),
-    guardianName: z.string().trim().max(120, "Nome muito longo."),
-    guardianCpf: z.string().trim(),
   })
-  .superRefine((data, ctx) => {
-    if (!isMinor(data.birthDate, new Date())) return;
-
-    if (data.guardianName.split(/\s+/).filter(Boolean).length < 2) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["guardianName"],
-        message: "Informe o nome completo do responsável legal.",
-      });
-    }
-    if (!isValidCpf(data.guardianCpf)) {
-      ctx.addIssue({ code: "custom", path: ["guardianCpf"], message: "CPF do responsável inválido." });
-    } else if (normalizeCpf(data.guardianCpf) === data.cpf) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["guardianCpf"],
-        message: "O CPF do responsável deve ser diferente do CPF do atleta.",
-      });
-    }
-  })
-  .transform(({ guardianName, guardianCpf, acceptTerms: _acceptTerms, ...data }) => {
-    const minor = isMinor(data.birthDate, new Date());
-    return {
-      ...data,
-      guardianName: minor ? guardianName : null,
-      guardianCpf: minor ? normalizeCpf(guardianCpf) : null,
-    };
-  });
+  .superRefine(refineGuardian)
+  .transform(({ acceptTerms: _acceptTerms, ...data }) => normalizeGuardian(data));
 
 export type AthleteRegistrationInput = z.input<typeof athleteRegistrationSchema>;
 export type AthleteRegistrationData = z.output<typeof athleteRegistrationSchema>;
@@ -87,15 +126,33 @@ export const athleteIdentificationSchema = z.object({
 export type AthleteIdentificationInput = z.input<typeof athleteIdentificationSchema>;
 
 // -----------------------------------------------------------------------------
-// Meus dados — campos que o próprio atleta pode editar (5.2)
+// Meus dados — o atleta edita todos os dados, exceto o CPF (5.2)
 // -----------------------------------------------------------------------------
 
-export const athleteSelfUpdateSchema = z.object({
-  fullName: fullNameSchema,
-  beltId: z.string().min(1, "Selecione a faixa."),
-  /** Nulo quando o atleta ainda não tem peso (definido na primeira inscrição). */
-  weightClassId: z.string().min(1).nullable(),
-});
+export const athleteProfileUpdateSchema = z
+  .object({
+    ...athleteDataShape,
+    /** Nulo quando o atleta ainda não tem peso (definido na primeira inscrição). */
+    weightClassId: z.string().min(1).nullable(),
+  })
+  .superRefine(refineGuardian)
+  .transform(normalizeGuardian);
 
-export type AthleteSelfUpdateInput = z.input<typeof athleteSelfUpdateSchema>;
-export type AthleteSelfUpdateData = z.output<typeof athleteSelfUpdateSchema>;
+export type AthleteProfileUpdateInput = z.input<typeof athleteProfileUpdateSchema>;
+export type AthleteProfileUpdateData = z.output<typeof athleteProfileUpdateSchema>;
+
+// -----------------------------------------------------------------------------
+// Inscrição em evento (5.3) — dados do atleta (atualizam o cadastro) + peso + absoluto
+// -----------------------------------------------------------------------------
+
+export const eventRegistrationSchema = z
+  .object({
+    ...athleteDataShape,
+    weightClassId: z.string().min(1, "Selecione o peso."),
+    absolute: z.boolean(),
+  })
+  .superRefine(refineGuardian)
+  .transform(normalizeGuardian);
+
+export type EventRegistrationInput = z.input<typeof eventRegistrationSchema>;
+export type EventRegistrationData = z.output<typeof eventRegistrationSchema>;

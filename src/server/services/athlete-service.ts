@@ -1,8 +1,8 @@
 /**
- * Regras de negócio do atleta: cadastro, identificação e edição dos próprios dados.
+ * Regras de negócio do atleta: cadastro, identificação e edição dos dados.
  * O acesso a dados é injetado (`AthleteServiceDeps`), o que permite testar sem banco.
  */
-import type { AthleteRegistrationData, AthleteSelfUpdateData } from "@/lib/validation/athlete";
+import type { AthleteData, AthleteProfileUpdateData, AthleteRegistrationData } from "@/lib/validation/athlete";
 import { getExactAge, isSameDateOnly, suggestAgeCategory } from "@/server/services/age-category";
 import { isBeltAllowedForAge, type BeltAudienceValue } from "@/server/services/belt-rules";
 import { filterCompatibleWeightClasses, type SexValue } from "@/server/services/weight-class";
@@ -23,12 +23,10 @@ export interface AthleteIdentity {
   birthDate: Date;
 }
 
-export interface AthleteEditableRecord {
+/** Estado atual do atleta usado para validar e auditar alterações. */
+export interface AthleteEditableRecord extends AthleteData {
   id: string;
-  fullName: string;
-  beltId: string;
-  birthDate: Date;
-  sex: SexValue;
+  cpf: string;
   currentWeightClassId: string | null;
   /** Evento ao qual a faixa de peso atual pertence. */
   currentWeightClassEventId: string | null;
@@ -57,12 +55,28 @@ export interface ConsentData {
   guardianCpf: string | null;
 }
 
+export interface LegalVersions {
+  termsVersion: string;
+  privacyVersion: string;
+}
+
 export type NewAthleteData = Omit<AthleteRegistrationData, "guardianName" | "guardianCpf">;
 
-export interface AthleteOwnDataChange {
-  fullName: string;
-  beltId: string;
+/** Campos persistidos no cadastro (sem o responsável, que fica em ConsentRecord). */
+export type AthleteProfileFields = Omit<AthleteData, "guardianName" | "guardianCpf"> & {
   currentWeightClassId: string | null;
+};
+
+/** Valores auditados (antes/depois). Datas como AAAA-MM-DD. */
+export type AuditSnapshot = Record<string, string | null>;
+
+export interface ProfileChange {
+  fields: AthleteProfileFields;
+  before: AuditSnapshot;
+  after: AuditSnapshot;
+  changed: boolean;
+  /** Novo registro de consentimento quando os dados do responsável mudam. */
+  consent: ConsentData | null;
 }
 
 export class CpfAlreadyRegisteredError extends Error {
@@ -79,12 +93,86 @@ export interface AthleteServiceDeps {
   createAthlete(data: NewAthleteData, consent: ConsentData): Promise<{ id: string }>;
   findAthleteForEdit(id: string): Promise<AthleteEditableRecord | null>;
   findEventWeightStructure(eventId: string): Promise<EventWeightStructure | null>;
-  /** Persiste a alteração e registra a auditoria (antes/depois) na mesma transação. */
-  updateAthleteOwnData(
-    id: string,
-    before: AthleteOwnDataChange,
-    after: AthleteOwnDataChange,
-  ): Promise<void>;
+  /** Persiste a alteração, o consentimento (se houver) e a auditoria na mesma transação. */
+  saveAthleteProfile(id: string, change: ProfileChange): Promise<void>;
+}
+
+// -----------------------------------------------------------------------------
+// Validações compartilhadas
+// -----------------------------------------------------------------------------
+
+export type AthleteDataProblem = "INVALID_BELT" | "INVALID_GUARDIAN";
+
+/** Faixa ativa e compatível com a idade; responsável diferente do próprio atleta. */
+export async function validateAthleteData(
+  deps: Pick<AthleteServiceDeps, "findBeltById">,
+  athleteCpf: string,
+  data: Pick<AthleteData, "beltId" | "birthDate" | "guardianCpf">,
+  now: Date,
+): Promise<{ ok: true; belt: BeltRecord } | { ok: false; reason: AthleteDataProblem }> {
+  const belt = await deps.findBeltById(data.beltId);
+  if (!belt || !belt.active || !isBeltAllowedForAge(belt.audience, getExactAge(data.birthDate, now))) {
+    return { ok: false, reason: "INVALID_BELT" };
+  }
+  if (data.guardianCpf && data.guardianCpf === athleteCpf) {
+    return { ok: false, reason: "INVALID_GUARDIAN" };
+  }
+  return { ok: true, belt };
+}
+
+function toDateOnly(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function snapshotOf(fields: AthleteProfileFields, guardianName: string | null, guardianCpf: string | null): AuditSnapshot {
+  return {
+    fullName: fields.fullName,
+    email: fields.email,
+    phone: fields.phone,
+    city: fields.city,
+    state: fields.state,
+    birthDate: toDateOnly(fields.birthDate),
+    sex: fields.sex,
+    team: fields.team,
+    beltId: fields.beltId,
+    currentWeightClassId: fields.currentWeightClassId,
+    guardianName,
+    // CPF do responsável nunca vai em texto para a auditoria.
+    guardianCpf: guardianCpf ? `***${guardianCpf.slice(3, 9)}**` : null,
+  };
+}
+
+/** Calcula o que muda no cadastro (para persistir e auditar). */
+export function buildProfileChange(
+  athlete: AthleteEditableRecord,
+  data: AthleteData,
+  currentWeightClassId: string | null,
+  legal: LegalVersions,
+): ProfileChange {
+  const { guardianName, guardianCpf, ...rest } = data;
+  const fields: AthleteProfileFields = { ...rest, currentWeightClassId };
+  const beforeFields: AthleteProfileFields = {
+    fullName: athlete.fullName,
+    email: athlete.email,
+    phone: athlete.phone,
+    city: athlete.city,
+    state: athlete.state,
+    birthDate: athlete.birthDate,
+    sex: athlete.sex,
+    team: athlete.team,
+    beltId: athlete.beltId,
+    currentWeightClassId: athlete.currentWeightClassId,
+  };
+
+  const before = snapshotOf(beforeFields, athlete.guardianName, athlete.guardianCpf);
+  const after = snapshotOf(fields, guardianName, guardianCpf);
+  const changed = Object.keys(after).some((key) => after[key] !== before[key]);
+
+  const guardianChanged =
+    guardianName !== null && (guardianName !== athlete.guardianName || guardianCpf !== athlete.guardianCpf);
+  const consent: ConsentData | null = guardianChanged ? { ...legal, guardianName, guardianCpf } : null;
+
+  return { fields, before, after, changed, consent };
 }
 
 // -----------------------------------------------------------------------------
@@ -93,18 +181,16 @@ export interface AthleteServiceDeps {
 
 export type RegisterAthleteResult =
   | { ok: true; athleteId: string }
-  | { ok: false; reason: "CPF_TAKEN" | "INVALID_BELT" };
+  | { ok: false; reason: "CPF_TAKEN" | AthleteDataProblem };
 
 export async function registerAthlete(
   deps: AthleteServiceDeps,
   data: AthleteRegistrationData,
-  legal: { termsVersion: string; privacyVersion: string },
+  legal: LegalVersions,
   now: Date = new Date(),
 ): Promise<RegisterAthleteResult> {
-  const belt = await deps.findBeltById(data.beltId);
-  if (!belt || !belt.active || !isBeltAllowedForAge(belt.audience, getExactAge(data.birthDate, now))) {
-    return { ok: false, reason: "INVALID_BELT" };
-  }
+  const validation = await validateAthleteData(deps, data.cpf, data, now);
+  if (!validation.ok) return validation;
 
   if (await deps.findAthleteIdentityByCpf(data.cpf)) {
     return { ok: false, reason: "CPF_TAKEN" };
@@ -112,12 +198,7 @@ export async function registerAthlete(
 
   const { guardianName, guardianCpf, ...athlete } = data;
   try {
-    const created = await deps.createAthlete(athlete, {
-      termsVersion: legal.termsVersion,
-      privacyVersion: legal.privacyVersion,
-      guardianName,
-      guardianCpf,
-    });
+    const created = await deps.createAthlete(athlete, { ...legal, guardianName, guardianCpf });
     return { ok: true, athleteId: created.id };
   } catch (error) {
     if (error instanceof CpfAlreadyRegisteredError) return { ok: false, reason: "CPF_TAKEN" };
@@ -153,75 +234,72 @@ export interface WeightClassOptions {
 }
 
 /**
- * Faixas de peso que o atleta pode escolher em "Meus dados": as compatíveis
- * (sexo + categoria de idade) do mesmo evento da faixa atual.
- * Retorna `null` se o atleta ainda não tem peso (será definido na primeira inscrição).
+ * Faixas de peso compatíveis (sexo + categoria de idade) dentro de um evento.
+ * Retorna `null` se não há evento de referência (atleta ainda sem peso).
  */
 export async function getWeightClassOptions(
   deps: Pick<AthleteServiceDeps, "findEventWeightStructure">,
-  athlete: Pick<AthleteEditableRecord, "birthDate" | "sex" | "currentWeightClassEventId">,
+  params: { birthDate: Date; sex: SexValue; eventId: string | null },
 ): Promise<WeightClassOptions | null> {
-  if (!athlete.currentWeightClassEventId) return null;
-  const structure = await deps.findEventWeightStructure(athlete.currentWeightClassEventId);
+  if (!params.eventId) return null;
+  const structure = await deps.findEventWeightStructure(params.eventId);
   if (!structure) return null;
 
-  const ageCategory = suggestAgeCategory(athlete.birthDate, structure.eventDate, structure.ageCategories);
+  const ageCategory = suggestAgeCategory(params.birthDate, structure.eventDate, structure.ageCategories);
   const options = ageCategory
-    ? filterCompatibleWeightClasses(structure.weightClasses, athlete.sex, ageCategory.id)
+    ? filterCompatibleWeightClasses(structure.weightClasses, params.sex, ageCategory.id)
     : [];
   return { eventName: structure.eventName, options: options.map(({ id, name }) => ({ id, name })) };
 }
 
 // -----------------------------------------------------------------------------
-// Edição dos próprios dados (nome, faixa, peso)
+// Edição dos dados em "Meus dados"
 // -----------------------------------------------------------------------------
 
-export type UpdateOwnDataResult =
-  | { ok: true }
-  | { ok: false; reason: "NOT_FOUND" | "INVALID_BELT" | "INVALID_WEIGHT_CLASS" };
+export type UpdateProfileResult =
+  | { ok: true; weightCleared: boolean }
+  | { ok: false; reason: "NOT_FOUND" | "INVALID_WEIGHT_CLASS" | AthleteDataProblem };
 
 /**
- * Atualiza nome, faixa e peso do cadastro. NÃO altera inscrições existentes:
+ * Atualiza os dados do cadastro (todos, exceto CPF). NÃO altera inscrições existentes:
  * elas guardam um snapshot (regra de negócio 5).
+ *
+ * Peso: se a mudança de sexo/data de nascimento tornar a faixa atual incompatível,
+ * ela é limpa e será escolhida novamente na próxima inscrição.
  */
-export async function updateAthleteOwnData(
+export async function updateAthleteProfile(
   deps: AthleteServiceDeps,
   athleteId: string,
-  input: AthleteSelfUpdateData,
+  input: AthleteProfileUpdateData,
+  legal: LegalVersions,
   now: Date = new Date(),
-): Promise<UpdateOwnDataResult> {
+): Promise<UpdateProfileResult> {
   const athlete = await deps.findAthleteForEdit(athleteId);
   if (!athlete) return { ok: false, reason: "NOT_FOUND" };
 
-  if (input.beltId !== athlete.beltId) {
-    const belt = await deps.findBeltById(input.beltId);
-    if (!belt || !belt.active || !isBeltAllowedForAge(belt.audience, getExactAge(athlete.birthDate, now))) {
-      return { ok: false, reason: "INVALID_BELT" };
-    }
+  const { weightClassId, ...data } = input;
+  const validation = await validateAthleteData(deps, athlete.cpf, data, now);
+  if (!validation.ok) return validation;
+
+  const options = await getWeightClassOptions(deps, {
+    birthDate: data.birthDate,
+    sex: data.sex,
+    eventId: athlete.currentWeightClassEventId,
+  });
+  const isCompatible = (id: string | null) => id !== null && (options?.options.some((o) => o.id === id) ?? false);
+
+  let finalWeightClassId: string | null;
+  if (weightClassId === null || weightClassId === athlete.currentWeightClassId) {
+    // Sem escolha nova: mantém a atual se ainda for compatível, senão limpa.
+    finalWeightClassId = isCompatible(athlete.currentWeightClassId) ? athlete.currentWeightClassId : null;
+  } else if (isCompatible(weightClassId)) {
+    finalWeightClassId = weightClassId;
+  } else {
+    return { ok: false, reason: "INVALID_WEIGHT_CLASS" };
   }
 
-  if (input.weightClassId !== athlete.currentWeightClassId) {
-    const options = await getWeightClassOptions(deps, athlete);
-    const allowed = input.weightClassId !== null && options?.options.some((o) => o.id === input.weightClassId);
-    if (!allowed) return { ok: false, reason: "INVALID_WEIGHT_CLASS" };
-  }
+  const change = buildProfileChange(athlete, data, finalWeightClassId, legal);
+  if (change.changed) await deps.saveAthleteProfile(athleteId, change);
 
-  const before: AthleteOwnDataChange = {
-    fullName: athlete.fullName,
-    beltId: athlete.beltId,
-    currentWeightClassId: athlete.currentWeightClassId,
-  };
-  const after: AthleteOwnDataChange = {
-    fullName: input.fullName,
-    beltId: input.beltId,
-    currentWeightClassId: input.weightClassId,
-  };
-
-  const changed =
-    before.fullName !== after.fullName ||
-    before.beltId !== after.beltId ||
-    before.currentWeightClassId !== after.currentWeightClassId;
-  if (changed) await deps.updateAthleteOwnData(athleteId, before, after);
-
-  return { ok: true };
+  return { ok: true, weightCleared: athlete.currentWeightClassId !== null && finalWeightClassId === null };
 }

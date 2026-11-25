@@ -3,9 +3,100 @@ import { Prisma } from "@prisma/client";
 import { db } from "@/server/db";
 import {
   CpfAlreadyRegisteredError,
+  type AthleteEditableRecord,
   type AthleteServiceDeps,
   type EventWeightStructure,
+  type ProfileChange,
 } from "@/server/services/athlete-service";
+
+type Tx = Prisma.TransactionClient;
+
+const athleteEditSelect = {
+  id: true,
+  cpf: true,
+  fullName: true,
+  email: true,
+  phone: true,
+  city: true,
+  state: true,
+  birthDate: true,
+  sex: true,
+  team: true,
+  beltId: true,
+  currentWeightClassId: true,
+  currentWeightClass: { select: { eventId: true } },
+  consents: {
+    orderBy: { acceptedAt: "desc" },
+    take: 1,
+    select: { guardianName: true, guardianCpf: true },
+  },
+} satisfies Prisma.AthleteSelect;
+
+export async function findAthleteForEdit(client: Tx | typeof db, id: string): Promise<AthleteEditableRecord | null> {
+  const athlete = await client.athlete.findUnique({ where: { id }, select: athleteEditSelect });
+  if (!athlete) return null;
+  const { currentWeightClass, consents, ...rest } = athlete;
+  return {
+    ...rest,
+    currentWeightClassEventId: currentWeightClass?.eventId ?? null,
+    guardianName: consents[0]?.guardianName ?? null,
+    guardianCpf: consents[0]?.guardianCpf ?? null,
+  };
+}
+
+/** Grava alteração de cadastro + consentimento + auditoria, dentro da transação recebida. */
+export async function applyProfileChange(
+  tx: Tx,
+  athleteId: string,
+  change: ProfileChange,
+  action: string,
+): Promise<void> {
+  if (!change.changed) return;
+  await tx.athlete.update({ where: { id: athleteId }, data: change.fields });
+  if (change.consent) {
+    await tx.consentRecord.create({ data: { athleteId, ...change.consent } });
+  }
+  await tx.auditLog.create({
+    data: {
+      actorType: "ATHLETE",
+      action,
+      entityType: "Athlete",
+      entityId: athleteId,
+      before: change.before,
+      after: change.after,
+    },
+  });
+}
+
+export async function findEventWeightStructure(
+  client: Tx | typeof db,
+  eventId: string,
+): Promise<EventWeightStructure | null> {
+  const event = await client.event.findUnique({
+    where: { id: eventId },
+    select: {
+      id: true,
+      name: true,
+      eventDate: true,
+      ageCategories: { select: { id: true, name: true, minAge: true, maxAge: true, displayOrder: true } },
+      weightClasses: {
+        select: { id: true, name: true, sex: true, ageCategoryId: true, minKg: true, maxKg: true, displayOrder: true },
+      },
+    },
+  });
+  if (!event) return null;
+  return {
+    eventId: event.id,
+    eventName: event.name,
+    eventDate: event.eventDate,
+    ageCategories: event.ageCategories,
+    weightClasses: event.weightClasses.map((w) => ({
+      ...w,
+      minKg: w.minKg === null ? null : w.minKg.toNumber(),
+      maxKg: w.maxKg === null ? null : w.maxKg.toNumber(),
+    })),
+  };
+}
 
 /** Implementação Prisma das dependências do serviço de atleta. */
 export const athleteRepository: AthleteServiceDeps = {
@@ -34,82 +125,12 @@ export const athleteRepository: AthleteServiceDeps = {
     }
   },
 
-  async findAthleteForEdit(id) {
-    const athlete = await db.athlete.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        fullName: true,
-        beltId: true,
-        birthDate: true,
-        sex: true,
-        currentWeightClassId: true,
-        currentWeightClass: { select: { eventId: true } },
-      },
-    });
-    if (!athlete) return null;
-    const { currentWeightClass, ...rest } = athlete;
-    return { ...rest, currentWeightClassEventId: currentWeightClass?.eventId ?? null };
-  },
+  findAthleteForEdit: (id) => findAthleteForEdit(db, id),
 
-  async findEventWeightStructure(eventId): Promise<EventWeightStructure | null> {
-    const event = await db.event.findUnique({
-      where: { id: eventId },
-      select: {
-        id: true,
-        name: true,
-        eventDate: true,
-        ageCategories: {
-          select: { id: true, name: true, minAge: true, maxAge: true, displayOrder: true },
-        },
-        weightClasses: {
-          select: {
-            id: true,
-            name: true,
-            sex: true,
-            ageCategoryId: true,
-            minKg: true,
-            maxKg: true,
-            displayOrder: true,
-          },
-        },
-      },
-    });
-    if (!event) return null;
-    return {
-      eventId: event.id,
-      eventName: event.name,
-      eventDate: event.eventDate,
-      ageCategories: event.ageCategories,
-      weightClasses: event.weightClasses.map((w) => ({
-        ...w,
-        minKg: w.minKg === null ? null : w.minKg.toNumber(),
-        maxKg: w.maxKg === null ? null : w.maxKg.toNumber(),
-      })),
-    };
-  },
+  findEventWeightStructure: (eventId) => findEventWeightStructure(db, eventId),
 
-  async updateAthleteOwnData(id, before, after) {
-    await db.$transaction([
-      db.athlete.update({
-        where: { id },
-        data: {
-          fullName: after.fullName,
-          beltId: after.beltId,
-          currentWeightClassId: after.currentWeightClassId,
-        },
-      }),
-      db.auditLog.create({
-        data: {
-          actorType: "ATHLETE",
-          action: "athlete.self_update",
-          entityType: "Athlete",
-          entityId: id,
-          before: { ...before },
-          after: { ...after },
-        },
-      }),
-    ]);
+  async saveAthleteProfile(id, change) {
+    await db.$transaction((tx) => applyProfileChange(tx, id, change, "athlete.profile_update"));
   },
 };
 
@@ -128,24 +149,11 @@ export function listActiveBelts() {
 export type ActiveBelt = Awaited<ReturnType<typeof listActiveBelts>>[number];
 
 /** Dados exibidos em "Meus dados". Nunca inclui campos de outros atletas. */
-export function findAthleteProfile(id: string) {
-  return db.athlete.findUnique({
+export async function findAthleteProfile(id: string) {
+  const athlete = await db.athlete.findUnique({
     where: { id },
     select: {
-      id: true,
-      cpf: true,
-      fullName: true,
-      email: true,
-      phone: true,
-      city: true,
-      state: true,
-      birthDate: true,
-      sex: true,
-      team: true,
-      beltId: true,
-      belt: { select: { name: true } },
-      currentWeightClassId: true,
-      currentWeightClass: { select: { name: true, event: { select: { id: true } } } },
+      ...athleteEditSelect,
       registrations: {
         orderBy: { createdAt: "desc" },
         select: {
@@ -157,11 +165,19 @@ export function findAthleteProfile(id: string) {
           ageCategoryName: true,
           weightClassName: true,
           team: true,
-          event: { select: { name: true, eventDate: true, location: true } },
+          event: { select: { name: true, slug: true, eventDate: true, location: true } },
         },
       },
     },
   });
+  if (!athlete) return null;
+  const { consents, currentWeightClass, ...rest } = athlete;
+  return {
+    ...rest,
+    currentWeightClassEventId: currentWeightClass?.eventId ?? null,
+    guardianName: consents[0]?.guardianName ?? null,
+    guardianCpf: consents[0]?.guardianCpf ?? null,
+  };
 }
 
 export type AthleteProfile = NonNullable<Awaited<ReturnType<typeof findAthleteProfile>>>;

@@ -1,14 +1,15 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
-import { connection } from "next/server";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/features/common/page-header";
 import { AthleteRegistrationForm } from "@/components/features/athlete/athlete-registration-form";
+import { safeRedirectPath } from "@/lib/safe-redirect";
 import { listActiveBelts } from "@/server/repositories/athlete-repository";
 
 export const metadata: Metadata = { title: "Cadastro de atleta" };
 
-export default function CadastroPage() {
+export default function CadastroPage({ searchParams }: PageProps<"/cadastro">) {
   return (
     <div className="mx-auto max-w-3xl">
       <PageHeader
@@ -16,16 +17,28 @@ export default function CadastroPage() {
         description="Faça seu cadastro uma única vez e use-o para se inscrever em todas as competições."
       />
       <Suspense fallback={<FormSkeleton />}>
-        <RegistrationFormLoader />
+        <RegistrationFormLoader searchParams={searchParams} />
       </Suspense>
     </div>
   );
 }
 
-async function RegistrationFormLoader() {
-  await connection(); // dados do banco a cada requisição (faixas são editáveis pelo admin)
-  const belts = await listActiveBelts();
-  return <AthleteRegistrationForm belts={belts} />;
+async function RegistrationFormLoader({ searchParams }: Pick<PageProps<"/cadastro">, "searchParams">) {
+  const [{ next }, belts] = await Promise.all([searchParams, listActiveBelts()]);
+  // Só aceita voltar para páginas de inscrição.
+  const nextPath = safeRedirectPath(typeof next === "string" ? next : undefined, "");
+  const returnTo = nextPath.startsWith("/inscricao/") ? nextPath : undefined;
+
+  return (
+    <>
+      {returnTo ? (
+        <Alert className="mb-6">
+          <AlertDescription>Após o cadastro, você volta automaticamente para a inscrição do evento.</AlertDescription>
+        </Alert>
+      ) : null}
+      <AthleteRegistrationForm belts={belts} next={returnTo} />
+    </>
+  );
 }
 
 function FormSkeleton() {

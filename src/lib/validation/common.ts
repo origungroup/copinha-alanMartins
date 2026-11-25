@@ -21,7 +21,8 @@ export const phoneSchema = z
 
 export const stateSchema = z
   .string()
-  .refine(isBrazilianState, "Selecione um estado.");
+  // Retorno anotado como boolean: a UF é persistida como string (sem estreitar o tipo).
+  .refine((value): boolean => isBrazilianState(value), "Selecione um estado.");
 
 export const sexSchema = z.enum(["MASCULINO", "FEMININO"], { error: "Selecione o sexo." });
 

@@ -1,5 +1,6 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -13,16 +14,21 @@ interface NavLinksProps {
   onNavigate?: () => void;
 }
 
-export function NavLinks({ items, orientation = "horizontal", exactRoot, onNavigate }: NavLinksProps) {
-  const pathname = usePathname();
-
+function NavLinksList({
+  items,
+  orientation = "horizontal",
+  exactRoot,
+  onNavigate,
+  pathname,
+}: NavLinksProps & { pathname: string | null }) {
   return (
     <ul className={cn("flex gap-1", orientation === "vertical" ? "flex-col" : "flex-row items-center")}>
       {items.map((item) => {
         const active =
-          item.href === exactRoot
+          pathname !== null &&
+          (item.href === exactRoot
             ? pathname === item.href
-            : pathname === item.href || pathname.startsWith(`${item.href}/`);
+            : pathname === item.href || pathname.startsWith(`${item.href}/`));
         return (
           <li key={item.href}>
             <Link
@@ -40,5 +46,23 @@ export function NavLinks({ items, orientation = "horizontal", exactRoot, onNavig
         );
       })}
     </ul>
+  );
+}
+
+function ActiveNavLinks(props: NavLinksProps) {
+  const pathname = usePathname();
+  return <NavLinksList {...props} pathname={pathname} />;
+}
+
+/**
+ * Links de navegação com destaque da rota atual.
+ * O caminho atual é dado da requisição (Cache Components): fica atrás de um Suspense,
+ * com a lista sem destaque como fallback do shell estático.
+ */
+export function NavLinks(props: NavLinksProps) {
+  return (
+    <Suspense fallback={<NavLinksList {...props} pathname={null} />}>
+      <ActiveNavLinks {...props} />
+    </Suspense>
   );
 }

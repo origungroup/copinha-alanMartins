@@ -68,4 +68,5 @@ export const RATE_LIMITS = {
   identifyByCpf: { limit: 5, windowMs: 15 * MINUTE },
   identifyByIp: { limit: 20, windowMs: 15 * MINUTE },
   registerByIp: { limit: 10, windowMs: 60 * MINUTE },
+  eventRegistrationByAthlete: { limit: 10, windowMs: 60 * MINUTE },
 } as const satisfies Record<string, RateLimitRule>;
