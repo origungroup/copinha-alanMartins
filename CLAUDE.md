@@ -1,0 +1,218 @@
+# Sistema de Inscrições e Chaveamento de Jiu-Jitsu
+
+> Memória do projeto. Mantenha atualizado — especialmente a seção **Decisões** e o **Status das fases** no final.
+
+@AGENTS.md
+
+---
+
+## 1. Papel e forma de trabalhar
+
+Você é um engenheiro de software sênior (15+ anos), responsável por construir do zero um sistema web de **inscrição de atletas em competições de Jiu-Jitsu**, com checagem pública de atletas e, futuramente, **geração de chaveamento**.
+
+Regras de trabalho:
+- Trabalhe **por fases** (seção 9). Ao terminar cada fase, pare, liste o que foi feito, como testar e o que vem a seguir. **Não avance para a próxima fase sem minha confirmação.**
+- Antes de codar uma fase, apresente um plano curto (arquivos, modelos, rotas) e aguarde meu ok se houver decisão ambígua.
+- Código em **TypeScript estrito**, sem `any`. Nomes de código em inglês; textos da interface em **português do Brasil**.
+- Toda regra de negócio fica em uma camada de serviço testável (não dentro de componentes React).
+- Escreva testes para regras de negócio (cálculo de categoria, faixa de peso, prazo de inscrição, status de pagamento).
+- Não invente requisitos visuais: o design será definido depois. Use componentes neutros e bem estruturados, fáceis de re-estilizar (design tokens / variáveis CSS).
+- Mantenha um `README.md` com setup, variáveis de ambiente e comandos.
+
+---
+
+## 2. Stack
+
+- **Next.js (App Router) + TypeScript** — front e back no mesmo projeto (Server Actions / Route Handlers).
+- **PostgreSQL + Prisma ORM** (migrations versionadas, seed de dados).
+- **Tailwind CSS + shadcn/ui** — componentes acessíveis, fácil trocar o visual depois.
+- **React Hook Form + Zod** — mesmos schemas validando cliente e servidor.
+- **Auth.js (NextAuth)** com credenciais — **somente para administradores**.
+- **Vitest** (unidade) e **Playwright** (fluxos principais E2E).
+- Docker Compose para o Postgres local. `.env.example` documentado.
+
+Responsividade obrigatória: mobile-first, testado em 360px, 768px e 1280px+. Tabelas viram cards no mobile.
+
+---
+
+## 3. Modelo de domínio (ponto de partida — pode refinar e justificar)
+
+**Athlete** (cadastro permanente, reutilizado entre competições)
+- id, cpf (único, só dígitos, validar dígito verificador), fullName, email, phone, city, state (UF — select), birthDate, **sex (MASCULINO/FEMININO)**, belt (faixa), **team/academia**, currentWeightClassId (opcional), createdAt, updatedAt
+
+**Belt** (faixa) — tabela configurável: Branca, Cinza/Branca, Cinza, Cinza/Preta, Amarela… (o admin edita; inclui ordem de exibição e se é infantil/adulto).
+
+**Event** (competição)
+- id, name, slug, location, eventDate, registrationOpensAt, registrationClosesAt, status (`DRAFT` | `PUBLISHED` | `REGISTRATION_CLOSED` | `FINISHED` | `INACTIVE`), registrationsEnabled (boolean, controle manual), noticeFileUrl (edital PDF), price por inscrição (e preço do absoluto, se houver), pixKey/config de pagamento.
+
+**AgeCategory** (por evento ou global reutilizável): ex. Pré-Mirim (4/5 anos), Mirim (6/7), Infantil… — com idade mínima/máxima.
+**WeightClass**: nome ("Até 18kg", "19kg a 24kg", "25kg a 30kg"…), minKg, maxKg, sex, ageCategoryId. **Editável pelo admin — nunca hardcoded.**
+
+**Division** = combinação Evento + Sexo + Faixa + Categoria de idade + Peso. É o agrupamento exibido na checagem (e futuramente a chave).
+
+**Registration** (inscrição)
+- id, **registrationNumber** sequencial por evento (é o "Número" da checagem), athleteId, eventId, divisionId, **snapshot** dos dados do atleta no momento da inscrição (nome, faixa, peso, academia), absolute (boolean — inscrito no absoluto), status (`PENDING_PAYMENT` | `CONFIRMED` | `CANCELLED`), observation, createdAt.
+- Um atleta só pode ter **uma inscrição por evento** (índice único).
+
+**Payment**
+- id, registrationId, amount, status (`PENDING` | `PAID` | `EXPIRED` | `REFUNDED`), method (`PIX`), pixPayload (copia-e-cola), qrCodeImage, providerReference, paidAt, expiresAt.
+
+**AdminUser** + **AuditLog** (quem alterou o quê e quando — inscrições, eventos, categorias).
+
+---
+
+## 4. Regras de negócio importantes
+
+1. **Categoria de idade** é calculada automaticamente pelo **ano de nascimento** em relação ao ano do evento (padrão das federações). O atleta não escolhe livremente; o sistema sugere e o admin pode ajustar.
+2. **Faixa de peso**: o select mostra apenas as faixas compatíveis com sexo + categoria de idade do atleta.
+3. **Inscrição só é permitida** se: evento `PUBLISHED`, `registrationsEnabled = true` e data atual ≤ `registrationClosesAt`. Um job/checagem na leitura marca o evento como `REGISTRATION_CLOSED` ao passar do prazo.
+4. Ao fazer uma inscrição, gerar o `Payment` com status `PENDING`. Inscrição só fica `CONFIRMED` quando o pagamento estiver `PAID` (na checagem aparece "CONFIRMADO").
+5. Edição de dados pelo atleta (nome, faixa, peso) **não altera inscrições já confirmadas**, a não ser que o admin aprove — usar o snapshot.
+6. CPF e telefone salvos normalizados (só dígitos), exibidos com máscara.
+
+---
+
+## 5. Telas públicas (sem login)
+
+**Acesso por CPF + data de nascimento** (telas 5.2, 5.3 e 5.5): componente reutilizável de "identificação". Aplicar **rate limiting** por IP/CPF e mensagens genéricas de erro (não revelar se o CPF existe). Guardar a sessão do atleta identificado em cookie httpOnly de curta duração.
+
+### 5.1 Cadastro de atleta
+Campos: CPF, nome completo, e-mail, cidade, estado (UF), telefone, data de nascimento, sexo, academia/equipe, faixa, peso (select das faixas de peso). Validações com Zod, máscaras em CPF/telefone, bloqueio de CPF duplicado (sugerir "já tem cadastro? acesse aqui"). Aceite de termos/LGPD obrigatório (e campo de responsável legal quando o atleta for menor de idade).
+
+### 5.2 Meus dados
+Identificação por CPF + nascimento → exibe os dados do atleta e as inscrições dele. Campos editáveis: **nome, faixa, peso**. Demais campos somente leitura (pedido de alteração via admin).
+
+### 5.3 Inscrição em competição
+1. Lista de eventos com inscrições abertas (card com nome, data, local, prazo, valor, link do edital).
+2. Ao clicar → identificação por CPF + nascimento.
+3. Formulário com: CPF, nome completo, e-mail, cidade, estado, telefone, data de nascimento, peso, faixa, categoria (+ sexo, academia, opção "absoluto" se o evento oferecer). **Campos já existentes no cadastro vêm preenchidos**; só o que falta é obrigatório. Se o CPF não tiver cadastro, o mesmo formulário cria o atleta.
+4. Revisão → confirmar → gera inscrição + pagamento → redireciona para a tela de pagamento.
+
+### 5.4 Checagem de atletas
+1. Seleção do evento e depois: **Masculino | Feminino | Absoluto**.
+2. Lista de todos os inscritos agrupados por **Faixa + Categoria de idade + Peso** (cabeçalho do grupo como no print de referência: "FAIXA – BRANCA/CINZA – MIRIM (6/7 anos) · ATÉ 21,000 KG", com área de luta quando houver).
+3. Colunas: Qtd (ordem no grupo), Nome do atleta, Número (inscrição), Academia, Abs (inscrito no absoluto), Observação/Status (CONFIRMADO / PENDENTE).
+4. **Filtros**: busca por nome (com debounce, sem diferenciar acentos/maiúsculas), peso, e também faixa, categoria de idade e academia. Filtros refletidos na URL (link compartilhável).
+5. Contador de atletas por grupo, grupos com só 1 atleta sinalizados (útil para o chaveamento), paginação ou virtualização se a lista for grande.
+6. Mobile: cada grupo vira um bloco colapsável com cards. Só dados públicos — **nunca exibir CPF, e-mail, telefone ou data de nascimento**.
+
+### 5.5 Pagamento
+Identificação por CPF + nascimento → lista as inscrições e o status do pagamento. Se `PENDING`: mostrar **QR Code Pix + código copia-e-cola** (botão copiar), valor e vencimento. Se `PAID`: comprovante/confirmação.
+
+**Integração**: criar a interface `PaymentProvider` (`createCharge`, `getStatus`, `handleWebhook`). Nesta fase implementar `StaticPixProvider` (gera BR Code Pix estático pela chave do evento, seguindo o padrão EMV do Banco Central) e baixa manual pelo admin. Deixar pronto o endpoint de webhook para depois plugar um provedor (Mercado Pago, Asaas, Efí etc.) sem mudar as telas.
+
+---
+
+## 6. Painel administrativo (`/admin`, com login)
+
+- **Dashboard**: eventos ativos, total de inscritos, pagos vs pendentes.
+- **Eventos**: criar/editar, publicar/despublicar, **inativar eventos finalizados**, **habilitar/desabilitar inscrições** manualmente, definir prazo (fechamento automático), **upload/publicação do edital (PDF)**, valores.
+- **Categorias**: CRUD de faixas, categorias de idade e faixas de peso (por sexo e categoria de idade), com ordem de exibição. Opção de copiar a estrutura de categorias de um evento anterior.
+- **Inscrições**: tabela com filtros, mudar categoria/peso, cancelar, dar baixa manual no pagamento, editar observação, exportar CSV/Excel.
+- **Atletas**: busca e edição completa.
+- **Usuários admin** e **log de auditoria**.
+
+Proteger todas as rotas `/admin` e Server Actions administrativas no servidor (não só no front).
+
+---
+
+## 7. Segurança e LGPD
+
+- Dados de menores e CPF são sensíveis: minimizar exposição, HTTPS, nunca logar CPF completo.
+- Rate limit nas rotas de identificação e inscrição; proteção CSRF nas actions; validação no servidor sempre.
+- Senhas de admin com hash (argon2/bcrypt).
+- Política de privacidade e termo de consentimento versionados (guardar versão aceita + data).
+- Deixar documentado o risco de usar CPF + nascimento como "senha" e preparar o terreno para verificação por código no e-mail/WhatsApp no futuro.
+
+---
+
+## 8. Estrutura sugerida
+
+```
+src/
+  app/
+    (public)/cadastro, meus-dados, inscricao, checagem, pagamento
+    admin/...
+    api/webhooks/payments
+  components/ui        # shadcn
+  components/features  # componentes por domínio
+  server/
+    services/          # regras de negócio (testadas)
+    repositories/      # acesso ao Prisma
+    payments/          # PaymentProvider + implementações
+  lib/                 # validação de CPF, máscaras, datas, zod schemas
+prisma/ schema.prisma, migrations, seed.ts
+tests/ unit, e2e
+```
+
+---
+
+## 9. Fases de entrega
+
+1. **Fundação**: setup do projeto, Docker/Postgres, Prisma schema + migrations + seed (faixas, categorias de idade, pesos de exemplo, 1 evento, ~40 atletas fictícios), layout base responsivo, auth do admin.
+2. **Atletas**: cadastro (5.1) + identificação + meus dados (5.2).
+3. **Admin de eventos e categorias** (seção 6, menos inscrições).
+4. **Inscrição** (5.3) com cálculo automático de categoria e regras de prazo.
+5. **Checagem** (5.4) com agrupamento e filtros.
+6. **Pagamento** (5.5) com Pix estático + baixa manual + gestão de inscrições no admin.
+7. **Endurecimento**: testes E2E, rate limit, LGPD, auditoria, exportações.
+8. *(Futuro)* **Chaveamento**: gerar chaves por divisão (eliminatória simples, separar atletas da mesma academia na 1ª rodada quando possível, byes, chave de 2/3 atletas), área de luta, PDF imprimível.
+9. *(Futuro)* Integração de pagamento automático via webhook.
+
+**Comece pela Fase 1.** Apresente o plano antes de gerar código.
+
+---
+
+## 10. Critérios de pronto (para toda fase)
+
+- `npm run lint`, `npm run typecheck` e `npm test` passando.
+- Funciona em mobile, tablet e desktop.
+- Estados de carregamento, vazio e erro tratados em toda tela.
+- README e este arquivo atualizados com decisões tomadas (seção "Decisões" abaixo).
+
+## Decisões
+_(Registre aqui as decisões de arquitetura e mudanças de requisito ao longo do projeto.)_
+
+### Fase 1 — Fundação
+
+1. **Versões**: Next.js 16.4 (App Router + Turbopack), React 19, Prisma **6.19** (o v7 já existe, mas foi mantido o 6 por estabilidade e por não exigir driver adapters), Auth.js **v5 beta**, Zod 4, Tailwind 4, Vitest 5, Playwright.
+2. **Next 16 — mudanças relevantes**: `middleware.ts` agora se chama **`src/proxy.ts`** (deve ter export default/`proxy` de função). **Cache Components** está ativo: qualquer leitura de cookies/sessão/banco por requisição deve ficar dentro de `<Suspense>` (ou `loading.tsx`); componentes estáticos entram no shell pré-renderizado. Antes de usar uma API do Next, consulte `node_modules/next/dist/docs/`.
+3. **Categorias de idade e faixas de peso pertencem ao evento** (`eventId` obrigatório). Faixas (`Belt`) são globais, com `audience` (INFANTIL/ADULTO/AMBOS). Motivo: tabelas mudam entre edições e editar uma não pode afetar eventos passados. A cópia de estrutura entre eventos virá na Fase 3.
+4. **`Athlete.currentWeightClassId`** aponta para uma faixa de peso de um evento específico — serve só como **sugestão** na próxima inscrição; a inscrição sempre usa uma faixa do evento corrente.
+5. **`Division` é criada sob demanda** (upsert pela chave única evento+sexo+faixa+idade+peso) no momento da inscrição. **Absoluto** é um flag na `Registration`, não uma divisão.
+6. **Número de inscrição**: contador `Event.registrationSequence`, incrementado na mesma transação da criação da inscrição; único por `(eventId, registrationNumber)`.
+7. **Snapshot da inscrição** em colunas próprias (`athleteName`, `athleteSex`, `beltName`, `ageCategoryName`, `weightClassName`, `team`), não JSON — permite filtrar/ordenar na checagem.
+8. **Dinheiro em centavos** (`Int`). **Peso em `Decimal(6,3)`**, faixa de peso = `minKg < peso ≤ maxKg` (nulo = sem limite).
+9. **Payment 1:N Registration**: permite reemitir cobrança após expirar.
+10. **Consentimento LGPD** em `ConsentRecord` (versão dos termos/política, data, responsável legal quando menor).
+11. **Datas "puras"** (nascimento) são `@db.Date` e tratadas como meia-noite UTC; regra de idade usa `getUTCFullYear()`.
+12. **Auth do admin**: JWT (exigido pelo Credentials), 8h de sessão. `auth.config.ts` (sem banco) é usado pelo proxy; `auth.ts` tem o provider. Autorização real em `requireAdmin()` (revalida admin ativo no banco). argon2id via `@node-rs/argon2` (binário pré-compilado, sem node-gyp no Windows).
+13. **Postgres no host em 5433** para não conflitar com instalações locais.
+14. **Design tokens**: cores em variáveis CSS em `src/app/globals.css` (padrão shadcn) + tokens de status `--success` / `--warning` (CONFIRMADO / PENDENTE), expostos como variantes `success`/`warning` do `Badge`.
+15. **Login com mensagem genérica** e verificação com hash "dummy" quando o e-mail não existe (tempo constante). Rate limit do login fica para a Fase 7.
+
+### Fase 2 — Atletas
+
+16. **Peso não é pedido no cadastro** (decisão do cliente). O atleta escolhe a faixa de peso **a cada inscrição** e essa escolha **atualiza `Athlete.currentWeightClassId`** (implementar na Fase 4). Em "Meus dados" o peso é editável entre as faixas compatíveis (sexo + categoria de idade) **do mesmo evento** da faixa atual; sem faixa atual, mostra "será definido na sua primeira inscrição".
+17. **Faixa × idade**: faixas `INFANTIL` só até 15 anos, `ADULTO` a partir de 16, `AMBOS` (branca) sempre — por idade exata. Filtrado no cliente e revalidado no servidor (`belt-rules.ts`).
+18. **Menor de idade** (idade exata < 18 na data do cadastro): nome e CPF do responsável obrigatórios, CPF diferente do atleta; gravados em `ConsentRecord` com as versões de termos/privacidade (`src/config/legal.ts`).
+19. **Sessão do atleta**: cookie `copinha_athlete` httpOnly, `SameSite=Lax`, JWT HS256 (`jose`) com só o id, **30 min**, assinado com `ATHLETE_SESSION_SECRET` (separado do admin). Identificação com mensagem genérica única para "CPF não existe" e "data não confere".
+20. **Rate limit** em Postgres (`RateLimitBucket`, janela fixa, UPSERT atômico): identificação 5/15 min por CPF e 20/15 min por IP; cadastro 10/h por IP. Chaves com HMAC (nunca CPF/IP em texto). `RATE_LIMIT_DISABLED=true` só funciona fora de produção (E2E).
+21. **CPF duplicado no cadastro**: verificado **apenas no envio** (com rate limit), exibindo "Já tem cadastro? Acesse aqui", conforme requisito. Isso permite descobrir se um CPF está cadastrado — risco aceito e mitigado pelo rate limit.
+22. **Auditoria**: `AuditLog.actorType` (`ADMIN` | `ATHLETE`); edições do atleta gravam `athlete.self_update` com antes/depois na mesma transação. Edição do cadastro **nunca** altera inscrições (snapshot).
+23. **Serviços com dependências injetadas** (`AthleteServiceDeps`, `RateLimitStore`): regras testadas com fakes, implementação Prisma em `server/repositories`. Serviços puros (sem `server-only`) podem ser importados no cliente para filtros de UX.
+24. **Next 16 + Cache Components mantém rotas visitadas montadas e ocultas** (React `<Activity>`). Nos testes E2E use `getByRole` (ignora elementos ocultos), não `getByLabel`.
+
+### Riscos conhecidos
+
+- **CPF + data de nascimento como "senha"**: ambos são dados fáceis de obter (documentos, redes sociais). Mitigações atuais: mensagem genérica, rate limit por CPF e IP, sessão curta, exposição mínima (CPF mascarado em "Meus dados", edição restrita a nome/faixa/peso). **Evolução planejada**: verificação por código enviado ao e-mail/WhatsApp cadastrado antes de liberar dados ou pagamento — o `IdentificationForm` + `identifyAthleteAction` são o único ponto a alterar.
+
+## Status das fases
+
+- [x] **Fase 1 — Fundação**
+- [x] **Fase 2 — Atletas**
+- [ ] Fase 3 — Admin de eventos e categorias
+- [ ] Fase 4 — Inscrição
+- [ ] Fase 5 — Checagem
+- [ ] Fase 6 — Pagamento
+- [ ] Fase 7 — Endurecimento

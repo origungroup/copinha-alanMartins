@@ -1,0 +1,22 @@
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: copinha-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: copinha
+      POSTGRES_PASSWORD: copinha
+      POSTGRES_DB: copinha
+    ports:
+      # Porta 5433 no host para não conflitar com um Postgres local já instalado.
+      - "5433:5432"
+    volumes:
+      - copinha-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U copinha -d copinha"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  copinha-db-data:

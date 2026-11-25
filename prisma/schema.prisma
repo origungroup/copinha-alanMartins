@@ -1,0 +1,323 @@
+// Prisma schema — Sistema de inscrições de Jiu-Jitsu
+// Convenções:
+// - Valores monetários em centavos (Int) para evitar erros de arredondamento.
+// - Pesos em Decimal(6,3) para exibir no formato "21,000 kg".
+// - CPF e telefone salvos somente com dígitos.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------------
+
+enum Sex {
+  MASCULINO
+  FEMININO
+}
+
+/// Para quais públicos uma faixa é válida.
+enum BeltAudience {
+  INFANTIL
+  ADULTO
+  AMBOS
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  REGISTRATION_CLOSED
+  FINISHED
+  INACTIVE
+}
+
+enum RegistrationStatus {
+  PENDING_PAYMENT
+  CONFIRMED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  EXPIRED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  PIX
+}
+
+// -----------------------------------------------------------------------------
+// Cadastros globais
+// -----------------------------------------------------------------------------
+
+/// Faixa (graduação). Global, editável pelo admin.
+model Belt {
+  id           String       @id @default(cuid())
+  name         String       @unique
+  audience     BeltAudience
+  displayOrder Int
+  active       Boolean      @default(true)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  athletes  Athlete[]
+  divisions Division[]
+
+  @@index([displayOrder])
+}
+
+/// Cadastro permanente do atleta, reutilizado entre competições.
+model Athlete {
+  id                    String   @id @default(cuid())
+  cpf                   String   @unique @db.VarChar(11)
+  fullName              String
+  email                 String
+  phone                 String   @db.VarChar(11)
+  city                  String
+  state                 String   @db.Char(2)
+  birthDate             DateTime @db.Date
+  sex                   Sex
+  team                  String
+  beltId                String
+  /// Última faixa de peso escolhida. As faixas de peso pertencem a um evento,
+  /// então este campo serve apenas como sugestão para a próxima inscrição.
+  currentWeightClassId  String?
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  belt               Belt               @relation(fields: [beltId], references: [id])
+  currentWeightClass WeightClass?       @relation(fields: [currentWeightClassId], references: [id], onDelete: SetNull)
+  registrations      Registration[]
+  consents           ConsentRecord[]
+
+  @@index([fullName])
+  @@index([team])
+}
+
+/// Registro de aceite dos termos/LGPD (versionado).
+model ConsentRecord {
+  id             String   @id @default(cuid())
+  athleteId      String
+  termsVersion   String
+  privacyVersion String
+  acceptedAt     DateTime @default(now())
+  /// Preenchido quando o atleta é menor de idade.
+  guardianName   String?
+  guardianCpf    String?  @db.VarChar(11)
+
+  athlete Athlete @relation(fields: [athleteId], references: [id], onDelete: Cascade)
+
+  @@index([athleteId])
+}
+
+// -----------------------------------------------------------------------------
+// Competição
+// -----------------------------------------------------------------------------
+
+model Event {
+  id                   String      @id @default(cuid())
+  name                 String
+  slug                 String      @unique
+  location             String
+  eventDate            DateTime
+  registrationOpensAt  DateTime
+  registrationClosesAt DateTime
+  status               EventStatus @default(DRAFT)
+  /// Controle manual do admin, independente do prazo.
+  registrationsEnabled Boolean     @default(false)
+  noticeFileUrl        String?
+  priceCents           Int
+  offersAbsolute       Boolean     @default(false)
+  absolutePriceCents   Int?
+  pixKey               String?
+  pixMerchantName      String?
+  pixMerchantCity      String?
+  /// Contador usado para gerar `Registration.registrationNumber` sequencial.
+  registrationSequence Int         @default(0)
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  ageCategories AgeCategory[]
+  weightClasses WeightClass[]
+  divisions     Division[]
+  registrations Registration[]
+
+  @@index([status])
+}
+
+/// Categoria de idade, por evento (ex.: Mirim 6/7 anos).
+/// A idade considerada é: ano do evento − ano de nascimento.
+model AgeCategory {
+  id           String   @id @default(cuid())
+  eventId      String
+  name         String
+  minAge       Int
+  maxAge       Int
+  displayOrder Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  event         Event         @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  weightClasses WeightClass[]
+  divisions     Division[]
+
+  @@unique([eventId, name])
+  @@index([eventId, displayOrder])
+}
+
+/// Faixa de peso por evento + categoria de idade + sexo. Nunca hardcoded.
+model WeightClass {
+  id            String   @id @default(cuid())
+  eventId       String
+  ageCategoryId String
+  sex           Sex
+  name          String
+  /// Limite inferior (exclusivo). Nulo = sem limite inferior.
+  minKg         Decimal? @db.Decimal(6, 3)
+  /// Limite superior (inclusivo). Nulo = sem limite superior ("Acima de ...").
+  maxKg         Decimal? @db.Decimal(6, 3)
+  displayOrder  Int
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  event       Event       @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  ageCategory AgeCategory @relation(fields: [ageCategoryId], references: [id], onDelete: Cascade)
+  athletes    Athlete[]
+  divisions   Division[]
+
+  @@unique([ageCategoryId, sex, name])
+  @@index([eventId, ageCategoryId, sex, displayOrder])
+}
+
+/// Evento + Sexo + Faixa + Categoria de idade + Peso.
+/// Criada sob demanda (upsert) na inscrição. Futuramente vira a chave.
+model Division {
+  id            String   @id @default(cuid())
+  eventId       String
+  sex           Sex
+  beltId        String
+  ageCategoryId String
+  weightClassId String
+  fightArea     String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  event         Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  belt          Belt           @relation(fields: [beltId], references: [id])
+  ageCategory   AgeCategory    @relation(fields: [ageCategoryId], references: [id])
+  weightClass   WeightClass    @relation(fields: [weightClassId], references: [id])
+  registrations Registration[]
+
+  @@unique([eventId, sex, beltId, ageCategoryId, weightClassId])
+}
+
+model Registration {
+  id                 String             @id @default(cuid())
+  eventId            String
+  athleteId          String
+  divisionId         String
+  /// "Número" exibido na checagem. Sequencial por evento.
+  registrationNumber Int
+  absolute           Boolean            @default(false)
+  status             RegistrationStatus @default(PENDING_PAYMENT)
+  observation        String?
+
+  // Snapshot dos dados do atleta no momento da inscrição (regra 5).
+  athleteName         String
+  athleteSex          Sex
+  beltName            String
+  ageCategoryName     String
+  weightClassName     String
+  team                String
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  event    Event     @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  athlete  Athlete   @relation(fields: [athleteId], references: [id], onDelete: Restrict)
+  division Division  @relation(fields: [divisionId], references: [id], onDelete: Restrict)
+  payments Payment[]
+
+  @@unique([eventId, athleteId])
+  @@unique([eventId, registrationNumber])
+  @@index([divisionId])
+  @@index([eventId, status])
+}
+
+/// Uma inscrição pode ter mais de um pagamento (ex.: cobrança reemitida após expirar).
+model Payment {
+  id                String        @id @default(cuid())
+  registrationId    String
+  amountCents       Int
+  status            PaymentStatus @default(PENDING)
+  method            PaymentMethod @default(PIX)
+  /// Código Pix "copia e cola" (BR Code / EMV).
+  pixPayload        String?
+  /// Imagem do QR Code (data URL). Pode ser regenerada a partir de pixPayload.
+  qrCodeImage       String?
+  providerReference String?
+  paidAt            DateTime?
+  expiresAt         DateTime?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  registration Registration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
+
+  @@index([registrationId])
+  @@index([status])
+  @@index([providerReference])
+}
+
+// -----------------------------------------------------------------------------
+// Administração
+// -----------------------------------------------------------------------------
+
+model AdminUser {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String
+  passwordHash String
+  active       Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  auditLogs AuditLog[]
+}
+
+/// Contadores de rate limit em janela fixa. A chave nunca contém CPF em texto
+/// (usa HMAC). Linhas expiradas podem ser apagadas a qualquer momento.
+model RateLimitBucket {
+  key         String   @id
+  count       Int
+  windowStart DateTime
+
+  @@index([windowStart])
+}
+
+/// Quem alterou o quê e quando.
+/// `adminUserId` nulo + `actorType = ATHLETE` = alteração feita pelo próprio atleta.
+model AuditLog {
+  id          String   @id @default(cuid())
+  adminUserId String?
+  actorType   String   @default("ADMIN")
+  action      String
+  entityType  String
+  entityId    String
+  before      Json?
+  after       Json?
+  createdAt   DateTime @default(now())
+
+  adminUser AdminUser? @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
