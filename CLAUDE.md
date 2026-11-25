@@ -215,6 +215,16 @@ _(Registre aqui as decisões de arquitetura e mudanças de requisito ao longo do
 32. **Confirmação**: `/inscricao/<slug>/confirmacao` mostra nº, valor e status Pendente. Na Fase 6 passa a levar ao QR Code Pix.
 33. **Ids de formulário via `useFieldIds()`** (`useId`): com rotas mantidas ocultas pelo `<Activity>`, ids fixos se repetiam e quebravam os `<label for>`. Componentes que leem `usePathname()` ficam atrás de `<Suspense>`; páginas que usam `new Date()` chamam `await connection()` antes.
 
+### Fase 5 — Checagem
+
+34. **Fluxo (requisito do cliente)**: `/checagem` → escolhe o evento → **pergunta qual lista antes de exibir qualquer atleta**: **Masculino, Feminino, Absoluto Masculino ou Absoluto Feminino** → lista. A escolha fica na URL (`?lista=masculino|feminino|absoluto-masculino|absoluto-feminino`) e pode ser alternada por abas no topo.
+35. **Mostra todos os inscritos, pagos ou não** (exceto cancelados). Coluna Status: **CONFIRMADO** quando o pagamento foi efetivado; **vazia** quando pendente (o cliente pediu para não informar nada). Legenda explica: "CONFIRMADO = inscrição paga · sem marcação = pagamento pendente".
+36. **Absoluto**: listas próprias por sexo (Absoluto Masculino / Absoluto Feminino) com somente os inscritos no absoluto, agrupados por Faixa + Categoria (sem peso; o filtro de peso some). As listas Masculino/Feminino mostram todos os inscritos, com "X" na coluna Abs.
+37. **Agrupamento** pela `Division` (Faixa + Categoria de idade + Peso), na ordem de exibição configurada; dentro do grupo, ordem alfabética. Grupo com 1 atleta recebe o selo "Sem adversário". "Número" = número de inscrição.
+38. **Filtros** (busca por nome com debounce de 300 ms, sem acentos/maiúsculas; faixa, categoria, peso — exceto nas listas do absoluto — e academia) refletidos na URL junto com a lista (`lista`, `q`, `faixa`, `categoria`, `peso`, `academia`). A filtragem é feita no servidor por funções puras (`checkin-service.ts`, testadas). As opções de filtro mostram só valores com atletas.
+39. **Exposição mínima**: o repositório seleciona só nome, academia, número, absoluto, status e divisão — nunca CPF, e-mail, telefone ou nascimento (verificado também em teste E2E).
+40. **Mobile**: cada grupo é um `<details>` colapsável com cards; tabela a partir de 768px. Sem paginação/virtualização por enquanto (eventos de algumas centenas de atletas); reavaliar se passar de ~2 mil inscritos.
+
 ### Riscos conhecidos
 
 - **CPF + data de nascimento como "senha"**: ambos são dados fáceis de obter (documentos, redes sociais). Mitigações atuais: mensagem genérica, rate limit por CPF e IP, sessão curta, exposição mínima (CPF mascarado em "Meus dados", edição restrita a nome/faixa/peso). **Evolução planejada**: verificação por código enviado ao e-mail/WhatsApp cadastrado antes de liberar dados ou pagamento — o `IdentificationForm` + `identifyAthleteAction` são o único ponto a alterar.
@@ -225,6 +235,6 @@ _(Registre aqui as decisões de arquitetura e mudanças de requisito ao longo do
 - [x] **Fase 2 — Atletas**
 - [ ] Fase 3 — Admin de eventos e categorias *(adiada: a ordem combinada foi 2 → 4 → 3; até lá, evento/categorias vêm do seed)*
 - [x] **Fase 4 — Inscrição**
-- [ ] Fase 5 — Checagem
+- [x] **Fase 5 — Checagem**
 - [ ] Fase 6 — Pagamento
 - [ ] Fase 7 — Endurecimento
