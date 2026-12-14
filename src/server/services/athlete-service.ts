@@ -253,6 +253,67 @@ export async function getWeightClassOptions(
 }
 
 // -----------------------------------------------------------------------------
+// Edição pelo administrador (todos os dados, inclusive CPF)
+// -----------------------------------------------------------------------------
+
+export interface AdminAthleteDeps
+  extends Pick<AthleteServiceDeps, "findAthleteForEdit" | "findAthleteIdentityByCpf" | "findBeltById" | "findEventWeightStructure"> {
+  /** Persiste alteração + consentimento + auditoria (ator ADMIN). `newCpf` nulo = CPF inalterado. */
+  saveAdminUpdate(id: string, change: ProfileChange, newCpf: string | null, adminUserId: string): Promise<void>;
+}
+
+export type AdminUpdateAthleteResult =
+  | { ok: true; weightCleared: boolean }
+  | { ok: false; reason: "NOT_FOUND" | "CPF_TAKEN" | AthleteDataProblem };
+
+function maskCpfForAudit(cpf: string): string {
+  return `***${cpf.slice(3, 9)}**`;
+}
+
+export async function adminUpdateAthlete(
+  deps: AdminAthleteDeps,
+  athleteId: string,
+  input: AthleteData & { cpf: string },
+  adminUserId: string,
+  legal: LegalVersions,
+  now: Date = new Date(),
+): Promise<AdminUpdateAthleteResult> {
+  const athlete = await deps.findAthleteForEdit(athleteId);
+  if (!athlete) return { ok: false, reason: "NOT_FOUND" };
+
+  const { cpf, ...data } = input;
+  const validation = await validateAthleteData(deps, cpf, data, now);
+  if (!validation.ok) return validation;
+
+  const cpfChanged = cpf !== athlete.cpf;
+  if (cpfChanged) {
+    const other = await deps.findAthleteIdentityByCpf(cpf);
+    if (other && other.id !== athleteId) return { ok: false, reason: "CPF_TAKEN" };
+  }
+
+  // Peso atual é mantido se continuar compatível com sexo/idade.
+  const options = await getWeightClassOptions(deps, {
+    birthDate: data.birthDate,
+    sex: data.sex,
+    eventId: athlete.currentWeightClassEventId,
+  });
+  const keepsWeight =
+    athlete.currentWeightClassId !== null &&
+    (options?.options.some((o) => o.id === athlete.currentWeightClassId) ?? false);
+  const weightClassId = keepsWeight ? athlete.currentWeightClassId : null;
+
+  const change = buildProfileChange(athlete, data, weightClassId, legal);
+  if (cpfChanged) {
+    change.before.cpf = maskCpfForAudit(athlete.cpf);
+    change.after.cpf = maskCpfForAudit(cpf);
+    change.changed = true;
+  }
+  if (change.changed) await deps.saveAdminUpdate(athleteId, change, cpfChanged ? cpf : null, adminUserId);
+
+  return { ok: true, weightCleared: athlete.currentWeightClassId !== null && weightClassId === null };
+}
+
+// -----------------------------------------------------------------------------
 // Edição dos dados em "Meus dados"
 // -----------------------------------------------------------------------------
 

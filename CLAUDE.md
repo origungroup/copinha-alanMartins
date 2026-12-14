@@ -225,15 +225,30 @@ _(Registre aqui as decisões de arquitetura e mudanças de requisito ao longo do
 39. **Exposição mínima**: o repositório seleciona só nome, academia, número, absoluto, status e divisão — nunca CPF, e-mail, telefone ou nascimento (verificado também em teste E2E).
 40. **Mobile**: cada grupo é um `<details>` colapsável com cards; tabela a partir de 768px. Sem paginação/virtualização por enquanto (eventos de algumas centenas de atletas); reavaliar se passar de ~2 mil inscritos.
 
+### Fase 3 — Painel administrativo (eventos e categorias)
+
+41. **Ciclo de vida do evento** (`event-admin-service.ts`, testado): Rascunho → Publicar (exige datas coerentes, valor, absoluto com valor se oferecido, **dados do Pix** e ≥1 categoria com pesos) → Publicado (habilitar/desabilitar inscrições; despublicar só sem inscritos) → Finalizar → Inativar ↔ Reativar (volta a Finalizado). Rascunho sem inscritos pode ser excluído. Estender o fechamento de um evento `REGISTRATION_CLOSED` para o futuro o reabre (`PUBLISHED`).
+42. **Endereço público (slug)** gerado do nome, editável só enquanto rascunho (evita links quebrados).
+43. **Datas no horário de Brasília** (`lib/datetime.ts`, via `Intl`, sem offset fixo); **valores em reais** digitados ("80,00") convertidos para centavos (`lib/money.ts`).
+44. **Categorias de idade e pesos por evento**: CRUD + **geração rápida** de faixas a partir de limites ("18, 21, 24" → Até 18kg … Acima de 24kg) + **cópia da estrutura** de outro evento (destino precisa estar vazio). Categoria/peso **com inscritos não pode ser excluído** (nem regerado), só editado — inscrições mantêm o snapshot.
+45. **Faixas** (globais): criar/editar/ordem/público/ativar. Não há exclusão — faixa em uso é desativada.
+46. **Atletas no admin**: busca (nome, academia ou CPF) paginada e **edição completa inclusive CPF** (`adminUpdateAthlete`, testado: CPF de outro atleta é bloqueado; peso incompatível é limpo; auditoria com CPF mascarado).
+47. **Usuários admin**: criar, ativar/desativar (não pode desativar a si mesmo), redefinir senha (mín. 10 caracteres). Senhas nunca vão para a auditoria.
+48. **Auditoria** em todas as ações do admin (`recordAdminAudit`, ator ADMIN, antes/depois). A tela de consulta fica para a Fase 7.
+49. **Edital (PDF)**: interface `FileStorage` com implementação **local** (`storage/uploads/`, fora do git, servida por `/arquivos/...`); trocar por S3/R2/Vercel Blob na publicação em nuvem é só implementar a interface. Validação no servidor: assinatura `%PDF-` e até 10 MB (`serverActions.bodySizeLimit` e `proxyClientMaxBodySize` = 11 MB). Upload via `<form action>` + `useActionState` (funciona antes da hidratação). Chamadas de `fs` anotadas com `/* turbopackIgnore: true */` para não rastrear o projeto inteiro no build.
+50. **Número de inscrição autocorrigível**: o próximo número é `GREATEST(contador, maior número existente) + 1` na mesma instrução que bloqueia o evento. Conflito de unicidade só vira "já inscrito" se for na chave (evento, atleta); outros conflitos são erros reais.
+51. **Seed**: limpa também artefatos dos testes E2E (eventos `e2e-*`, faixas "E2E …", admins `e2e-*`); só sorteia as faixas oficiais; menores fictícios têm responsável com CPF válido.
+52. **E2E**: `tests/e2e/global-setup.ts` pré-compila as rotas no `next dev` (≈10 s por rota na 1ª visita) e `expect.timeout` = 10 s.
+
 ### Riscos conhecidos
 
-- **CPF + data de nascimento como "senha"**: ambos são dados fáceis de obter (documentos, redes sociais). Mitigações atuais: mensagem genérica, rate limit por CPF e IP, sessão curta, exposição mínima (CPF mascarado em "Meus dados", edição restrita a nome/faixa/peso). **Evolução planejada**: verificação por código enviado ao e-mail/WhatsApp cadastrado antes de liberar dados ou pagamento — o `IdentificationForm` + `identifyAthleteAction` são o único ponto a alterar.
+- **CPF + data de nascimento como "senha"**: ambos são dados fáceis de obter (documentos, redes sociais). Mitigações atuais: mensagem genérica, rate limit por CPF e IP, sessão curta, exposição mínima (CPF mascarado em "Meus dados"). **Atenção:** desde a Fase 4 o atleta identificado edita todos os dados exceto o CPF (inclusive e-mail, telefone e nascimento), o que aumenta o impacto desse risco. **Evolução planejada**: verificação por código enviado ao e-mail/WhatsApp cadastrado antes de liberar dados ou pagamento — o `IdentificationForm` + `identifyAthleteAction` são o único ponto a alterar.
 
 ## Status das fases
 
 - [x] **Fase 1 — Fundação**
 - [x] **Fase 2 — Atletas**
-- [ ] Fase 3 — Admin de eventos e categorias *(adiada: a ordem combinada foi 2 → 4 → 3; até lá, evento/categorias vêm do seed)*
+- [x] **Fase 3 — Admin de eventos e categorias** *(feita depois da 4 e da 5, por decisão do cliente)*
 - [x] **Fase 4 — Inscrição**
 - [x] **Fase 5 — Checagem**
 - [ ] Fase 6 — Pagamento

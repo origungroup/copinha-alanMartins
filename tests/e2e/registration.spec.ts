@@ -6,10 +6,12 @@ const EVENT_NAME = "Copinha Alan Martins 2027";
 
 test("lista de eventos abertos mostra o evento com valor e link de inscrição", async ({ page }) => {
   await page.goto("/inscricao");
-  await expect(page.getByText(EVENT_NAME)).toBeVisible();
-  await expect(page.getByText(/R\$\s*80,00/)).toBeVisible();
-  await page.getByRole("link", { name: "Inscrever-se" }).first().click();
-  await expect(page).toHaveURL(new RegExp(`/inscricao/${EVENT_SLUG}$`));
+  // Outros testes podem publicar eventos temporários em paralelo: mira o card da Copinha.
+  const card = page.getByRole("listitem").filter({ hasText: EVENT_NAME });
+  await expect(card).toBeVisible();
+  await expect(card.getByText(/R\$\s*80,00/)).toBeVisible();
+  await card.getByRole("link", { name: "Inscrever-se" }).click();
+  await expect(page).toHaveURL(new RegExp(`/inscricao/${EVENT_SLUG}$`), { timeout: 15_000 });
   await expect(page.getByRole("button", { name: "Continuar" })).toBeVisible();
 });
 
@@ -48,7 +50,8 @@ test("sem cadastro → cadastra → volta à inscrição → altera dados → re
   await expect(page.getByRole("heading", { name: "Inscrição realizada!" })).toBeVisible();
   await expect(page.getByText(/Inscrição nº \d+/)).toBeVisible();
   await expect(page.getByText("Pendente", { exact: true })).toBeVisible();
-  await expect(page.getByText(/R\$\s*120,00/)).toBeVisible();
+  // A tela de revisão (com o mesmo total) pode continuar montada e oculta pelo <Activity>.
+  await expect(page.getByText(/R\$\s*120,00/).filter({ visible: true }).first()).toBeVisible();
 
   // Não permite segunda inscrição no mesmo evento.
   await page.goto(`/inscricao/${EVENT_SLUG}`);

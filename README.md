@@ -24,7 +24,7 @@ Sistema web de inscrição de atletas em competições de Jiu-Jitsu, com checage
 
 ```bash
 npm install
-cp .env.example .env          # ajuste AUTH_SECRET (npx auth secret)
+cp .env.example .env          # troque AUTH_SECRET e ATHLETE_SESSION_SECRET por segredos aleatórios (openssl rand -base64 33)
 npm run db:up                 # sobe o Postgres em localhost:5433
 npm run db:migrate            # aplica as migrations
 npm run db:seed               # faixas, 1 evento, categorias, pesos, ~40 atletas e o admin
@@ -32,6 +32,8 @@ npm run dev                   # http://localhost:3000
 ```
 
 Painel administrativo: <http://localhost:3000/admin> — login com `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` do `.env` (padrão de dev: `admin@copinha.local` / `admin-dev-123`).
+
+> O `db:seed` cria um evento e ~40 atletas **fictícios** para desenvolvimento e testes. **Não rode em produção** e troque a senha do admin. Na primeira visita a cada tela, o modo de desenvolvimento leva alguns segundos para compilar.
 
 ## Variáveis de ambiente
 
@@ -44,6 +46,7 @@ Painel administrativo: <http://localhost:3000/admin> — login com `SEED_ADMIN_E
 | `ATHLETE_SESSION_SECRET` | Segredo (≥ 32 caracteres, diferente do `AUTH_SECRET`) que assina o cookie do atleta e o hash das chaves de rate limit. |
 | `RATE_LIMIT_DISABLED` | `true` desliga o rate limit **somente fora de produção** (usado pelo Playwright). Não defina no `.env`. |
 | `SEED_ADMIN_EMAIL` / `SEED_ADMIN_PASSWORD` / `SEED_ADMIN_NAME` | Administrador criado/atualizado pelo seed. |
+| `LOCAL_STORAGE_DIR` | Opcional. Pasta dos editais em PDF (padrão `storage/uploads`, fora do git). Em nuvem, trocar a implementação de `FileStorage` em `src/server/storage`. |
 
 ## Comandos
 
@@ -71,6 +74,7 @@ src/
     admin/(auth)/login    # login do admin
     admin/(panel)/...     # painel (protegido)
     api/auth/[...nextauth]
+    arquivos/[...path]    # serve os editais gravados no armazenamento local
   auth.ts, auth.config.ts # Auth.js
   proxy.ts                # checagem otimista de /admin (antigo "middleware")
   components/ui           # shadcn
@@ -83,6 +87,7 @@ src/
     actions/              # Server Actions (validação Zod + rate limit + serviço)
     auth/                 # requireAdmin, sessão do atleta, hash de senha
     security/             # HMAC de identificadores, rate limiter
+    storage/              # armazenamento de arquivos (edital em PDF)
     db.ts                 # Prisma Client
   lib/                    # CPF, telefone, UF, formatação, schemas Zod
 prisma/ schema.prisma, migrations/, seed.ts

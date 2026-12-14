@@ -14,7 +14,7 @@ export const PUBLIC_NAV: readonly NavItem[] = [
 export const ADMIN_NAV: readonly NavItem[] = [
   { href: "/admin", label: "Dashboard" },
   { href: "/admin/eventos", label: "Eventos" },
-  { href: "/admin/categorias", label: "Categorias" },
+  { href: "/admin/categorias", label: "Faixas" },
   { href: "/admin/inscricoes", label: "Inscrições" },
   { href: "/admin/atletas", label: "Atletas" },
   { href: "/admin/usuarios", label: "Usuários" },

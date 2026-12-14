@@ -11,9 +11,16 @@ import {
   AlreadyRegisteredError,
   getRegistrationAvailability,
   RegistrationClosedError,
+  type EventStatusValue,
   type RegistrationDeps,
   type RegistrationEvent,
 } from "@/server/services/registration-service";
+
+function isUniqueViolationOn(error: unknown, field: string): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") return false;
+  const target = error.meta?.target;
+  return Array.isArray(target) ? target.includes(field) : typeof target === "string" && target.includes(field);
+}
 
 const eventRegistrationSelect = {
   id: true,
@@ -53,17 +60,26 @@ export const registrationRepository: RegistrationDeps = {
       return await db.$transaction(async (tx) => {
         // Incrementar o contador bloqueia a linha do evento até o fim da transação:
         // inscrições simultâneas no mesmo evento são serializadas (sem números repetidos).
-        const event = await tx.event.update({
-          where: { id: cmd.eventId },
-          data: { registrationSequence: { increment: 1 } },
-          select: {
-            registrationSequence: true,
-            status: true,
-            registrationsEnabled: true,
-            registrationOpensAt: true,
-            registrationClosesAt: true,
-          },
-        });
+        // GREATEST(...) autocorrige o contador se ele ficar atrás do maior número já usado.
+        const [event] = await tx.$queryRaw<
+          Array<{
+            registrationSequence: number;
+            status: EventStatusValue;
+            registrationsEnabled: boolean;
+            registrationOpensAt: Date;
+            registrationClosesAt: Date;
+          }>
+        >`
+          UPDATE "Event"
+          SET "registrationSequence" = GREATEST(
+            "registrationSequence",
+            COALESCE((SELECT MAX("registrationNumber") FROM "Registration" WHERE "eventId" = ${cmd.eventId}), 0)
+          ) + 1
+          WHERE "id" = ${cmd.eventId}
+          RETURNING "registrationSequence", "status"::text AS "status", "registrationsEnabled",
+                    "registrationOpensAt", "registrationClosesAt"
+        `;
+        if (!event) throw new RegistrationClosedError();
         if (!getRegistrationAvailability(event, cmd.now).open) throw new RegistrationClosedError();
 
         const existing = await tx.registration.findUnique({
@@ -121,9 +137,8 @@ export const registrationRepository: RegistrationDeps = {
         return { registrationNumber: registration.registrationNumber };
       });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-        throw new AlreadyRegisteredError();
-      }
+      // Só a unicidade (evento, atleta) significa "já inscrito"; outros conflitos são erros reais.
+      if (isUniqueViolationOn(error, "athleteId")) throw new AlreadyRegisteredError();
       throw error;
     }
   },

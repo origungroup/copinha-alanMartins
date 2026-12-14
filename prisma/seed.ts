@@ -111,7 +111,8 @@ async function seedBelts() {
       create: { name: belt.name, audience: belt.audience, displayOrder: index + 1 },
     });
   }
-  return db.belt.findMany({ orderBy: { displayOrder: "asc" } });
+  // Só as faixas oficiais do seed (ignora faixas criadas manualmente ou por testes).
+  return db.belt.findMany({ where: { name: { in: BELTS.map((b) => b.name) } }, orderBy: { displayOrder: "asc" } });
 }
 
 async function seedAdmin() {
@@ -137,9 +138,20 @@ async function resetSampleData() {
     await db.registration.deleteMany({ where: { eventId: existing.id } });
     await db.division.deleteMany({ where: { eventId: existing.id } });
   }
+  // Eventos criados pelos testes E2E (slug "e2e-…").
+  const e2eEvents = { slug: { startsWith: "e2e-" } };
+  await db.payment.deleteMany({ where: { registration: { event: e2eEvents } } });
+  await db.registration.deleteMany({ where: { event: e2eEvents } });
+  await db.division.deleteMany({ where: { event: e2eEvents } });
+  await db.event.deleteMany({ where: e2eEvents });
+
   // Atletas de exemplo são identificados pelo domínio de e-mail fictício.
   await db.athlete.deleteMany({ where: { email: { endsWith: "@exemplo.com.br" } } });
   if (existing) await db.event.delete({ where: { id: existing.id } });
+
+  // Faixas e administradores criados pelos testes E2E.
+  await db.belt.deleteMany({ where: { name: { startsWith: "E2E " }, athletes: { none: {} }, divisions: { none: {} } } });
+  await db.adminUser.deleteMany({ where: { email: { startsWith: "e2e-" } } });
 }
 
 async function seedEvent() {
@@ -259,7 +271,9 @@ async function seedAthletesAndRegistrations(
           create: {
             termsVersion: TERMS_VERSION,
             privacyVersion: PRIVACY_VERSION,
-            guardianName: age < 18 ? `Responsável de ${firstName}` : null,
+            // Menores precisam de responsável com nome completo e CPF válido (mesma regra do cadastro).
+            guardianName: age < 18 ? `${pick(FEMALE_NAMES)} ${pick(SURNAMES)} ${pick(SURNAMES)}` : null,
+            guardianCpf: age < 18 ? buildCpf(String(randomInt(100_000_000, 999_999_999))) : null,
           },
         },
       },
@@ -324,9 +338,10 @@ async function seedAthletesAndRegistrations(
 }
 
 async function main() {
+  // A limpeza vem primeiro: ela remove faixas de teste que não podem ser sorteadas depois.
+  await resetSampleData();
   const belts = await seedBelts();
   const adminEmail = await seedAdmin();
-  await resetSampleData();
   const event = await seedEvent();
   const registrations = await seedAthletesAndRegistrations(event, belts);
 

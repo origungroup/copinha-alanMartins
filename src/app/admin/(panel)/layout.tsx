@@ -4,6 +4,7 @@ import { ADMIN_NAV } from "@/config/navigation";
 import { NavLinks } from "@/components/layout/nav-links";
 import { MobileNav } from "@/components/layout/mobile-nav";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Toaster } from "@/components/ui/sonner";
 import { AdminUserMenu } from "@/components/features/admin/admin-user-menu";
 
 export default function AdminPanelLayout({ children }: LayoutProps<"/admin">) {
@@ -35,7 +36,8 @@ export default function AdminPanelLayout({ children }: LayoutProps<"/admin">) {
             <AdminUserMenu />
           </Suspense>
         </header>
-        <main className="flex-1 px-4 py-6 md:px-6">{children}</main>
+        <main className="min-w-0 flex-1 px-4 py-6 md:px-6">{children}</main>
+        <Toaster richColors position="top-center" />
       </div>
     </div>
   );

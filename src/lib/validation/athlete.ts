@@ -142,6 +142,18 @@ export type AthleteProfileUpdateInput = z.input<typeof athleteProfileUpdateSchem
 export type AthleteProfileUpdateData = z.output<typeof athleteProfileUpdateSchema>;
 
 // -----------------------------------------------------------------------------
+// Admin — edição completa do atleta, incluindo CPF
+// -----------------------------------------------------------------------------
+
+export const adminAthleteUpdateSchema = z
+  .object({ cpf: cpfSchema, ...athleteDataShape })
+  .superRefine(refineGuardian)
+  .transform(normalizeGuardian);
+
+export type AdminAthleteUpdateInput = z.input<typeof adminAthleteUpdateSchema>;
+export type AdminAthleteUpdateData = z.output<typeof adminAthleteUpdateSchema>;
+
+// -----------------------------------------------------------------------------
 // Inscrição em evento (5.3) — dados do atleta (atualizam o cadastro) + peso + absoluto
 // -----------------------------------------------------------------------------
 

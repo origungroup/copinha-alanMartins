@@ -40,6 +40,52 @@ export function buildWeightClassName(minKg: number | null, maxKg: number | null)
   return `${kgFormatter.format((minKg ?? 0) + 0.1)}kg a ${kgFormatter.format(maxKg ?? 0)}kg`;
 }
 
+/**
+ * Lê limites digitados pelo admin: "18, 21, 24,5" ou "18; 21; 24.5" → [18, 21, 24.5].
+ * Vírgula seguida de espaço separa valores; vírgula entre dígitos é decimal.
+ * Retorna `null` se algum valor for inválido, se não estiver em ordem crescente ou se houver repetidos.
+ */
+export function parseWeightLimits(input: string): number[] | null {
+  const tokens = input
+    .replace(/,(?=\d)/g, ".")
+    .split(/[;,\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  if (tokens.length === 0) return null;
+  const values = tokens.map(Number);
+  if (values.some((v) => !Number.isFinite(v) || v <= 0 || v > 300)) return null;
+  for (let i = 1; i < values.length; i++) {
+    if ((values[i] ?? 0) <= (values[i - 1] ?? 0)) return null;
+  }
+  return values;
+}
+
+export interface GeneratedWeightClass {
+  name: string;
+  minKg: number | null;
+  maxKg: number | null;
+  displayOrder: number;
+}
+
+/**
+ * Gera as faixas de peso a partir dos limites superiores:
+ * [18, 21] → "Até 18kg", "18,1kg a 21kg", "Acima de 21kg".
+ */
+export function buildWeightClassesFromLimits(limits: readonly number[]): GeneratedWeightClass[] {
+  const result: GeneratedWeightClass[] = [];
+  let previous: number | null = null;
+  for (const max of [...limits, null]) {
+    result.push({
+      name: buildWeightClassName(previous, max),
+      minKg: previous,
+      maxKg: max,
+      displayOrder: result.length + 1,
+    });
+    previous = max;
+  }
+  return result;
+}
+
 /** Encontra a faixa de peso para um peso declarado (minKg < peso ≤ maxKg). */
 export function findWeightClassForWeight<T extends WeightClassRange>(
   compatible: readonly T[],
